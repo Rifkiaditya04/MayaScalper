@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read-only MT5 tick age probe.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--env-file", type=Path, default=DEFAULT_ENV)
-    parser.add_argument("--duration-seconds", type=int, default=120)
+    parser.add_argument("--duration-seconds", type=int, default=300)
     parser.add_argument("--sample-interval-seconds", type=float, default=1.0)
     return parser
 
@@ -78,9 +78,23 @@ def _summarize(samples: list[dict[str, Any]]) -> list[str]:
         first_age = changes[0]["age_seconds"] if changes else None
         median_interval = statistics.median(intervals) if intervals else None
         maximum_interval = max(intervals) if intervals else None
+        fresh_samples = [sample for sample in symbol_samples if sample["age_seconds"] <= 5.0]
+        fresh_sample_percent = (100.0 * len(fresh_samples) / len(symbol_samples)) if symbol_samples else None
+        observed_span_seconds = (
+            (symbol_samples[-1]["observed_at_utc"] - symbol_samples[0]["observed_at_utc"]).total_seconds()
+            if len(symbol_samples) >= 2
+            else 0.0
+        )
+        new_ticks_per_minute = (
+            60.0 * len(changes) / observed_span_seconds
+            if observed_span_seconds > 0.0
+            else None
+        )
         lines.append(
             "TICK_AGE_SUMMARY | "
             f"symbol={symbol} | new_ticks_observed={len(changes)} | "
+            f"samples_age_le_5_seconds_percent={_format_float(fresh_sample_percent)} | "
+            f"new_ticks_per_minute={_format_float(new_ticks_per_minute)} | "
             f"median_observed_interval_seconds={_format_float(median_interval)} | "
             f"max_observed_interval_seconds={_format_float(maximum_interval)} | "
             f"first_new_tick_age_seconds={_format_float(first_age)}"
@@ -133,7 +147,9 @@ def run_probe(*, config_path: Path, env_path: Path, duration_seconds: int, sampl
                 tick = dict(bridge.latest_tick(symbol))
                 tick_time_utc = _ensure_utc(tick.get("time", tick.get("timestamp")))
                 previous_time = previous_tick_times.get(symbol)
-                tick_changed = previous_time is None or tick_time_utc != previous_time
+                # The first observation establishes the baseline; only a later
+                # timestamp change counts as a newly observed broker tick.
+                tick_changed = previous_time is not None and tick_time_utc != previous_time
                 # Keep the sign: a negative value is evidence that the broker
                 # timestamp is ahead of the local PC clock.
                 age_seconds = (observed_at_utc - tick_time_utc).total_seconds()
