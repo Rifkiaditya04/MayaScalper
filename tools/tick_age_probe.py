@@ -78,8 +78,24 @@ def _summarize(samples: list[dict[str, Any]]) -> list[str]:
         first_age = changes[0]["age_seconds"] if changes else None
         median_interval = statistics.median(intervals) if intervals else None
         maximum_interval = max(intervals) if intervals else None
-        fresh_samples = [sample for sample in symbol_samples if sample["age_seconds"] <= 5.0]
+        # A future-dated broker tick is clock skew, not a fresh tick.
+        fresh_samples = [
+            sample
+            for sample in symbol_samples
+            if 0.0 <= sample["age_seconds"] <= 5.0
+        ]
+        negative_age_samples = [sample for sample in symbol_samples if sample["age_seconds"] < 0.0]
         fresh_sample_percent = (100.0 * len(fresh_samples) / len(symbol_samples)) if symbol_samples else None
+        negative_age_percent = (
+            100.0 * len(negative_age_samples) / len(symbol_samples)
+            if symbol_samples
+            else None
+        )
+        estimated_clock_skew_seconds = (
+            statistics.median([-sample["age_seconds"] for sample in symbol_samples])
+            if symbol_samples
+            else None
+        )
         observed_span_seconds = (
             (symbol_samples[-1]["observed_at_utc"] - symbol_samples[0]["observed_at_utc"]).total_seconds()
             if len(symbol_samples) >= 2
@@ -93,7 +109,9 @@ def _summarize(samples: list[dict[str, Any]]) -> list[str]:
         lines.append(
             "TICK_AGE_SUMMARY | "
             f"symbol={symbol} | new_ticks_observed={len(changes)} | "
-            f"samples_age_le_5_seconds_percent={_format_float(fresh_sample_percent)} | "
+            f"samples_age_0_to_5_seconds_percent={_format_float(fresh_sample_percent)} | "
+            f"samples_age_negative_percent={_format_float(negative_age_percent)} | "
+            f"estimated_clock_skew_seconds={_format_float(estimated_clock_skew_seconds)} | "
             f"new_ticks_per_minute={_format_float(new_ticks_per_minute)} | "
             f"median_observed_interval_seconds={_format_float(median_interval)} | "
             f"max_observed_interval_seconds={_format_float(maximum_interval)} | "
