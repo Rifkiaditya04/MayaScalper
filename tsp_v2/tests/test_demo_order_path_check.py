@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
 
@@ -207,4 +207,13 @@ class DemoOrderPathCheckTests(unittest.TestCase):
 
         with self.assertRaisesRegex(DemoOrderPathSafetyError, "trade_mode=0"):
             validate_demo_order_path_preconditions(bridge, symbol="EURUSD", now_utc=datetime.now(tz=timezone.utc))
+
+    def test_future_dated_tick_is_fail_closed_as_clock_skew(self) -> None:
+        bridge, fake = self._bridge()
+        bridge.connect()
+        now = datetime.now(tz=timezone.utc)
+        fake._tick_time = now + timedelta(seconds=2.1)
+
+        with self.assertRaisesRegex(DemoOrderPathSafetyError, "clock skew"):
+            validate_demo_order_path_preconditions(bridge, symbol="EURUSD", now_utc=now)
 

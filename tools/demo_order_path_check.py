@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "deploy" / "v2" / "configs" / "forward_demo.yaml"
 DEFAULT_ENV = REPO_ROOT / ".env"
 MAX_TICK_AGE_SECONDS = 5.0
+MAX_FUTURE_TICK_SKEW_SECONDS = 2.0
 
 
 class DemoOrderPathSafetyError(RuntimeError):
@@ -72,7 +73,9 @@ def validate_demo_order_path_preconditions(
     if not isinstance(tick_time, datetime):
         raise DemoOrderPathSafetyError("Latest tick did not include a datetime timestamp")
     reference_time = _ensure_utc(now_utc or datetime.now(tz=timezone.utc))
-    tick_age_seconds = max(0.0, (reference_time - _ensure_utc(tick_time)).total_seconds())
+    tick_age_seconds = (reference_time - _ensure_utc(tick_time)).total_seconds()
+    if tick_age_seconds < -MAX_FUTURE_TICK_SKEW_SECONDS:
+        raise DemoOrderPathSafetyError(f"Latest tick clock skew: {tick_age_seconds:.3f}s")
     if tick_age_seconds > MAX_TICK_AGE_SECONDS:
         raise DemoOrderPathSafetyError(f"Latest tick is stale: {tick_age_seconds:.3f}s")
     return account, contract, tick
