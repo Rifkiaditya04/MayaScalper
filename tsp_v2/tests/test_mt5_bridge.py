@@ -389,6 +389,71 @@ class MT5BridgeTests(unittest.TestCase):
         self.assertEqual(result.failure_class, "INVALID_VOLUME")
         self.assertEqual(result.response_class, "BLOCK_EXECUTION")
 
+    def test_order_send_type_error_is_invalid_request_without_kill_review(self) -> None:
+        fake = FakeMT5()
+
+        def order_send(_request):
+            fake._last_error = (-2, "Invalid comment argument")
+            raise TypeError("Unnamed arguments not allowed")
+
+        fake.order_send = order_send  # type: ignore[method-assign]
+        bridge = MT5Bridge(mt5_module=fake)
+        bridge.connect()
+
+        result = bridge.place_order(
+            {
+                "action": fake.TRADE_ACTION_DEAL,
+                "symbol": "XAUUSD",
+                "volume": 0.10,
+                "type": fake.ORDER_TYPE_BUY,
+            }
+        )
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure_class, "INVALID_REQUEST")
+        self.assertEqual(result.response_class, "BLOCK_EXECUTION")
+        self.assertFalse(result.fatal)
+        self.assertEqual(result.diagnostics["exception_class"], "TypeError")
+        self.assertEqual(result.diagnostics["last_error_after"]["code"], -2)
+
+    def test_order_send_none_remains_api_hung(self) -> None:
+        fake = FakeMT5()
+        fake.order_send_result = None
+        bridge = MT5Bridge(mt5_module=fake)
+        bridge.connect()
+
+        result = bridge.place_order(
+            {
+                "action": fake.TRADE_ACTION_DEAL,
+                "symbol": "XAUUSD",
+                "volume": 0.10,
+                "type": fake.ORDER_TYPE_BUY,
+            }
+        )
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.failure_class, "API_HUNG")
+        self.assertEqual(result.response_class, "ESCALATE_KILL_REVIEW")
+        self.assertEqual(result.diagnostics["stage"], "order_send_none")
+
+    def test_order_send_success_includes_last_error_diagnostics(self) -> None:
+        fake = FakeMT5()
+        bridge = MT5Bridge(mt5_module=fake)
+        bridge.connect()
+
+        result = bridge.place_order(
+            {
+                "action": fake.TRADE_ACTION_DEAL,
+                "symbol": "XAUUSD",
+                "volume": 0.10,
+                "type": fake.ORDER_TYPE_BUY,
+            }
+        )
+
+        self.assertTrue(result.ok)
+        self.assertIn("last_error_before", result.diagnostics)
+        self.assertIn("last_error_after", result.diagnostics)
+
     def test_deal_request_preserves_broker_side_stop_loss(self) -> None:
         fake = FakeMT5()
         bridge = MT5Bridge(mt5_module=fake)

@@ -1272,7 +1272,47 @@ class MT5Bridge:
     def send_order(self, request: Mapping[str, Any]) -> MT5TradeResult:
         mt5 = self._require_module()
         normalized_request = _normalize_order_request(mt5, request)
-        raw_response = _safe_call(mt5, "order_send", normalized_request, default=None)
+        last_error_before = _last_error_payload(mt5)
+        try:
+            raw_response = mt5.order_send(normalized_request)
+        except Exception as exc:
+            last_error_after = _last_error_payload(mt5)
+            is_invalid_request = isinstance(exc, (TypeError, ValueError))
+            status = self._trade_result_status(
+                mt5,
+                ok=False,
+                failure_class="INVALID_REQUEST" if is_invalid_request else "API_EXCEPTION",
+                response_class=(
+                    RESPONSE_BLOCK_EXECUTION
+                    if is_invalid_request
+                    else RESPONSE_ESCALATE_KILL_REVIEW
+                ),
+                retryable=False,
+                fatal=not is_invalid_request,
+                terminal=is_invalid_request,
+                message=f"order_send raised {type(exc).__name__}: {exc}",
+                request=normalized_request,
+                response={},
+                diagnostics={
+                    "stage": "order_send_exception",
+                    "exception_class": type(exc).__name__,
+                    "exception_message": str(exc),
+                    "last_error_before": last_error_before,
+                    "last_error_after": last_error_after,
+                },
+            )
+            return MT5TradeResult(
+                ok=status.ok,
+                failure_class=status.failure_class,
+                response_class=status.response_class,
+                retryable=status.retryable,
+                fatal=status.fatal,
+                terminal=is_invalid_request,
+                message=status.message,
+                request=normalized_request,
+                response={},
+                diagnostics=status.diagnostics,
+            )
         if raw_response is None:
             status = self._trade_result_status(
                 mt5,
@@ -1285,7 +1325,11 @@ class MT5Bridge:
                 message=_last_error_message(mt5, "order_send returned None"),
                 request=normalized_request,
                 response={},
-                diagnostics={"stage": "order_send"},
+                diagnostics={
+                    "stage": "order_send_none",
+                    "last_error_before": last_error_before,
+                    "last_error_after": _last_error_payload(mt5),
+                },
             )
             return MT5TradeResult(
                 ok=status.ok,
@@ -1305,7 +1349,12 @@ class MT5Bridge:
         ticket = _extract_ticket(response)
         outcome = _classify_trade_code(code)
         message = response.get("comment") or code or "unknown"
-        diagnostics = {"code": code, "response": _json_ready(response)}
+        diagnostics = {
+            "code": code,
+            "response": _json_ready(response),
+            "last_error_before": last_error_before,
+            "last_error_after": _last_error_payload(mt5),
+        }
         if outcome["ok"]:
             result = MT5TradeResult(
                 ok=True,
