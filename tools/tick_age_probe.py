@@ -92,8 +92,8 @@ def _summarize(samples: list[dict[str, Any]]) -> list[str]:
             else None
         )
         estimated_clock_skew_seconds = (
-            statistics.median([-sample["age_seconds"] for sample in symbol_samples])
-            if symbol_samples
+            statistics.median([-sample["age_seconds"] for sample in changes])
+            if changes
             else None
         )
         observed_span_seconds = (
@@ -111,7 +111,7 @@ def _summarize(samples: list[dict[str, Any]]) -> list[str]:
             f"symbol={symbol} | new_ticks_observed={len(changes)} | "
             f"samples_age_0_to_5_seconds_percent={_format_float(fresh_sample_percent)} | "
             f"samples_age_negative_percent={_format_float(negative_age_percent)} | "
-            f"estimated_clock_skew_seconds={_format_float(estimated_clock_skew_seconds)} | "
+            f"estimated_clock_skew_seconds={_format_float(estimated_clock_skew_seconds, none_value='n/a')} | "
             f"new_ticks_per_minute={_format_float(new_ticks_per_minute)} | "
             f"median_observed_interval_seconds={_format_float(median_interval)} | "
             f"max_observed_interval_seconds={_format_float(maximum_interval)} | "
@@ -120,8 +120,8 @@ def _summarize(samples: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _format_float(value: float | None) -> str:
-    return "none" if value is None else f"{value:.3f}"
+def _format_float(value: float | None, *, none_value: str = "none") -> str:
+    return none_value if value is None else f"{value:.3f}"
 
 
 def run_probe(*, config_path: Path, env_path: Path, duration_seconds: int, sample_interval_seconds: float) -> int:
