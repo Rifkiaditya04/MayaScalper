@@ -11,6 +11,7 @@ from tsp_v2.config import load_config
 from tsp_v2.enums import Direction, ExecutionRegistryState, GovernorState, PaceClassification
 from tsp_v2.execution import build_execution_intent
 from tsp_v2.models import ExecutionRegistryEntry, PositionSnapshot
+from tsp_v2.order_comment import encode_order_comment
 from tsp_v2.persistence import AccountStateRecord, SQLiteRuntimeStore
 from tsp_v2.recovery import BrokerReconciliationRuntime, bootstrap_recovery_runtime
 
@@ -176,6 +177,119 @@ class BrokerReconciliationRuntimeTests(unittest.TestCase):
                 self.assertAlmostEqual(account_state.equity, 100000.0)
                 registry_entry = store.load_execution_registry()[0]
                 self.assertEqual(registry_entry.state, ExecutionRegistryState.FILLED)
+            finally:
+                store.close()
+
+    def test_reconciliation_matches_native_mt5_position_by_comment_token(self) -> None:
+        """A native MT5 position has broker fields, not local identity fields."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config = _load_config(root)
+            store = SQLiteRuntimeStore(config.persistence.sqlite_path)
+            try:
+                store.initialize()
+                store.set_config_fingerprint(config.fingerprint)
+                cycle_time = datetime(2026, 5, 29, 9, 0, 0, tzinfo=timezone.utc)
+                submission_uuid = "a9f4807d-3315-4e0d-a616-1234567890ab"
+                store.store_position(
+                    PositionSnapshot(
+                        symbol="XAUUSD",
+                        direction=Direction.LONG,
+                        setup_id="setup-native-mt5",
+                        correlation_group="XAU",
+                        risk_pct=0.10,
+                        signal_score=0.90,
+                        open_time_utc=cycle_time,
+                    )
+                )
+                store.store_execution_registry(
+                    (
+                        ExecutionRegistryEntry(
+                            setup_id="setup-native-mt5",
+                            submission_uuid=submission_uuid,
+                            symbol="XAUUSD",
+                            state=ExecutionRegistryState.FILLED,
+                            updated_at_utc=cycle_time,
+                            direction=Direction.LONG,
+                            decision_price=100.1,
+                            cycle_time_utc=cycle_time,
+                            broker_ticket=555,
+                        ),
+                    )
+                )
+                store.store_account_state(
+                    AccountStateRecord(
+                        equity=100000.0,
+                        balance=100000.0,
+                        drawdown_pct=0.0,
+                        daily_loss_pct=0.0,
+                        unrealized_r=0.0,
+                        updated_at_utc=cycle_time,
+                    )
+                )
+
+                report = BrokerReconciliationRuntime(store).reconcile(
+                    FakeBrokerTruth(
+                        account={
+                            "equity": 100000.0,
+                            "balance": 100000.0,
+                            "drawdown_pct": 0.0,
+                            "daily_loss_pct": 0.0,
+                            "unrealized_r": 0.0,
+                        },
+                        positions=(
+                            {
+                                "ticket": 555,
+                                "symbol": "XAUUSD",
+                                "type": 0,
+                                "volume": 0.10,
+                                "price_open": 100.1,
+                                "sl": 99.0,
+                                "tp": 0.0,
+                                "comment": encode_order_comment(submission_uuid),
+                            },
+                        ),
+                    ),
+                    at_utc=cycle_time + timedelta(minutes=1),
+                )
+
+                self.assertTrue(report.ready_to_resume)
+                self.assertEqual(report.orphan_position_count, 0)
+                self.assertEqual(report.missing_broker_count, 0)
+                self.assertIn("MATCHED", {finding.status for finding in report.findings})
+            finally:
+                store.close()
+
+    def test_reconciliation_keeps_native_position_without_matching_token_as_orphan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config = _load_config(root)
+            store = SQLiteRuntimeStore(config.persistence.sqlite_path)
+            try:
+                store.initialize()
+                store.set_config_fingerprint(config.fingerprint)
+                cycle_time = datetime(2026, 5, 29, 9, 0, 0, tzinfo=timezone.utc)
+                report = BrokerReconciliationRuntime(store).reconcile(
+                    FakeBrokerTruth(
+                        account={},
+                        positions=(
+                            {
+                                "ticket": 777,
+                                "symbol": "XAUUSD",
+                                "type": 0,
+                                "volume": 0.10,
+                                "price_open": 100.1,
+                                "sl": 99.0,
+                                "tp": 0.0,
+                                "comment": "manual-position",
+                            },
+                        ),
+                    ),
+                    at_utc=cycle_time,
+                )
+
+                self.assertEqual(report.orphan_position_count, 1)
+                self.assertFalse(report.ready_to_resume)
             finally:
                 store.close()
 

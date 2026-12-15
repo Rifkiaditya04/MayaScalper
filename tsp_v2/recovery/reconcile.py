@@ -10,6 +10,7 @@ from ..config_schema import ConfigValidationError
 from ..enums import ExecutionRegistryState, HealthState
 from ..execution import ExecutionRegistryBook, reconcile_registry_against_broker_truth
 from ..models import ExecutionRegistryEntry
+from ..order_comment import decode_order_comment, token_matches
 from ..persistence import AccountStateRecord, RecoveryEventRecord, SQLiteRuntimeStore
 
 
@@ -103,8 +104,6 @@ class BrokerReconciliationRuntime:
         broker_positions = _load_broker_records(broker_truth, "query_positions", kind="position")
         broker_orders = _load_broker_records(broker_truth, "query_orders", kind="order")
         broker_deals = _load_broker_records(broker_truth, "query_deals", kind="deal")
-        combined_broker_records = broker_positions + broker_orders + broker_deals
-
         registry = ExecutionRegistryBook()
         for entry in local_registry:
             registry.entries_by_setup_id[entry.setup_id] = entry
@@ -114,6 +113,11 @@ class BrokerReconciliationRuntime:
                 ExecutionRegistryState.CANCELLED,
             }:
                 registry.symbol_locks_until_utc[entry.symbol.upper()] = entry.expires_at_utc
+
+        broker_positions = _enrich_broker_records(broker_positions, local_registry)
+        broker_orders = _enrich_broker_records(broker_orders, local_registry)
+        broker_deals = _enrich_broker_records(broker_deals, local_registry)
+        combined_broker_records = broker_positions + broker_orders + broker_deals
 
         reconciled_entries = reconcile_registry_against_broker_truth(
             registry,
@@ -506,6 +510,46 @@ def _load_broker_records(
         if isinstance(record, Mapping):
             records.append(BrokerRecord(kind=kind, payload=dict(record)))
     return tuple(records)
+
+
+def _enrich_broker_records(
+    records: Sequence[BrokerRecord],
+    entries: Sequence[ExecutionRegistryEntry],
+) -> tuple[BrokerRecord, ...]:
+    """Attach local identity to native MT5 records only when it is unambiguous."""
+    enriched: list[BrokerRecord] = []
+    for record in records:
+        payload = dict(record.payload)
+        match = _match_local_entry_for_broker_record(payload, entries)
+        if match is not None:
+            payload.setdefault("setup_id", match.setup_id)
+            payload.setdefault("submission_uuid", match.submission_uuid)
+            payload.setdefault("broker_ticket", _extract_ticket(payload))
+        enriched.append(BrokerRecord(kind=record.kind, payload=payload))
+    return tuple(enriched)
+
+
+def _match_local_entry_for_broker_record(
+    payload: Mapping[str, Any],
+    entries: Sequence[ExecutionRegistryEntry],
+) -> ExecutionRegistryEntry | None:
+    ticket = _extract_ticket(payload)
+    if ticket is not None:
+        by_ticket = [entry for entry in entries if entry.broker_ticket == ticket]
+        if len(by_ticket) == 1:
+            return by_ticket[0]
+
+    broker_symbol = str(payload.get("symbol", "")).strip().upper()
+    token = decode_order_comment(payload.get("comment"))
+    if token is None:
+        return None
+    by_token = [
+        entry
+        for entry in entries
+        if (not broker_symbol or entry.symbol.upper() == broker_symbol)
+        and token_matches(token, entry.submission_uuid)
+    ]
+    return by_token[0] if len(by_token) == 1 else None
 
 
 def _find_broker_record(entry: ExecutionRegistryEntry, index: Mapping[str, BrokerRecord]) -> BrokerRecord | None:

@@ -10,6 +10,7 @@ from typing import Any, Iterable, Mapping
 from .config_schema import ConfigValidationError
 from .enums import Direction, ExecutionRegistryState, GovernorState, HealthState, RiskAction, SignalFamily
 from .models import ExecutionIntent, ExecutionRegistryEntry, GovernorDecision, MarketSnapshot, RiskDecision, SignalDecision
+from .order_comment import decode_order_comment, token_matches
 
 
 SYMBOL_LOCK_SECONDS = 15
@@ -363,17 +364,13 @@ class ExecutionRegistryBook:
         at_utc: datetime,
     ) -> tuple[ExecutionRegistryEntry, ...]:
         canonical_time = _ensure_utc(at_utc, field_name="at_utc")
-        index = _index_broker_positions(broker_positions)
+        records = tuple(record for record in broker_positions if isinstance(record, Mapping))
         reconciled: list[ExecutionRegistryEntry] = []
         for submission_uuid, entry in list(self.entries_by_submission_uuid.items()):
             if entry.state in {ExecutionRegistryState.FILLED, ExecutionRegistryState.REJECTED, ExecutionRegistryState.CANCELLED, ExecutionRegistryState.EXPIRED}:
                 reconciled.append(entry)
                 continue
-            broker_record = (
-                index.get(entry.submission_uuid)
-                or index.get(entry.setup_id)
-                or index.get(entry.symbol)
-            )
+            broker_record = _find_broker_position_for_entry(entry, records)
             if broker_record is None:
                 if entry.expires_at_utc is not None and canonical_time >= entry.expires_at_utc:
                     reconciled.append(self.mark_expired(submission_uuid, at_utc=canonical_time))
@@ -618,24 +615,25 @@ def _apply_broker_record(
     return registry.mark_ambiguous(entry.submission_uuid, at_utc=at_utc, broker_ticket=broker_ticket)
 
 
-def _index_broker_positions(broker_positions: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
-    index: dict[str, Mapping[str, Any]] = {}
-    for record in broker_positions:
-        if not isinstance(record, Mapping):
+def _find_broker_position_for_entry(
+    entry: ExecutionRegistryEntry,
+    records: Iterable[Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """Find a broker record by durable identity, never by symbol alone."""
+    candidates: list[Mapping[str, Any]] = []
+    for record in records:
+        if entry.broker_ticket is not None and _extract_broker_ticket(record) == entry.broker_ticket:
+            candidates.append(record)
             continue
-        for key in (
-            record.get("submission_uuid"),
-            record.get("setup_id"),
-            record.get("symbol"),
-            record.get("ticket"),
-            record.get("position_ticket"),
-            record.get("order_ticket"),
-        ):
-            if isinstance(key, str) and key.strip():
-                index[key.strip()] = record
-            elif isinstance(key, int) and not isinstance(key, bool):
-                index[str(key)] = record
-    return index
+        if str(record.get("submission_uuid", "")) == entry.submission_uuid:
+            candidates.append(record)
+            continue
+        if str(record.get("setup_id", "")) == entry.setup_id:
+            candidates.append(record)
+            continue
+        if token_matches(decode_order_comment(record.get("comment")), entry.submission_uuid):
+            candidates.append(record)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _validate_registry_entry(entry: ExecutionRegistryEntry) -> None:
