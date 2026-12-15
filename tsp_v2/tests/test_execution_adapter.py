@@ -9,6 +9,7 @@ from tsp_v2.adapters.mt5_bridge import MT5TradeResult
 from tsp_v2.enums import Direction, ExecutionRegistryState, GovernorState, HealthState, NewsProviderMode, NewsProviderState, PaceClassification, RegimeName, RiskAction, SessionName, SignalFamily
 from tsp_v2.execution import ExecutionRegistryBook, build_execution_intent
 from tsp_v2.models import ContractSnapshot, GovernorDecision, MarketSnapshot, NewsSnapshot, RiskDecision, SignalDecision
+from tsp_v2.order_comment import encode_order_comment
 from tsp_v2.config_schema import ConfigValidationError
 
 
@@ -85,6 +86,7 @@ class ExecutionAdapterTests(unittest.TestCase):
         self.assertEqual(result.classification, "OK")
         self.assertEqual(adapter.registry.entries_by_submission_uuid[intent.submission_uuid].state, ExecutionRegistryState.FILLED)
         self.assertEqual(adapter.bridge.place_order_requests[0]["sl"], intent.stop_loss_price)
+        self.assertEqual(adapter.bridge.place_order_requests[0]["comment"], encode_order_comment(intent.submission_uuid))
         self.assertNotIn("tp", adapter.bridge.place_order_requests[0])
 
     def test_execute_maps_partial_fill(self) -> None:

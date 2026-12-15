@@ -28,6 +28,7 @@ from .models import (
     RuntimeState,
     SignalDecision,
 )
+from .order_comment import decode_order_comment, token_matches
 from .persistence import RecoveryEventRecord, SQLiteRuntimeStore
 from .lifecycle import evaluate_lifecycle
 from .portfolio import PortfolioSelectionTrace, trace_rank_opportunities
@@ -1060,17 +1061,7 @@ def _position_matches_intent(
         return False
     if result_ticket is not None and _position_ticket(record) == result_ticket:
         return True
-    if str(record.get("setup_id", "")) == intent.setup_id:
-        return True
-    if str(record.get("submission_uuid", "")) == intent.submission_uuid:
-        return True
-    comment = str(record.get("comment", ""))
-    requested_comment = f"TSP_V2|{intent.setup_id}|{intent.submission_uuid}"
-    if comment == requested_comment:
-        return True
-    # MT5 brokers may truncate comments. Only accept a substantial prefix of
-    # the exact comment requested for this submission.
-    return len(comment) >= 20 and requested_comment.startswith(comment)
+    return token_matches(decode_order_comment(record.get("comment")), intent.submission_uuid)
 
 
 def _correlation_group(symbol: str) -> str:

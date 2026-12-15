@@ -137,7 +137,7 @@ def _cleanup_test_run_positions(
     bridge: Any,
     *,
     symbol: str,
-    setup_id: str | None,
+    submission_uuid: str | None,
     position_tickets: set[int],
 ) -> None:
     """Best-effort cleanup that never replaces the failure that triggered it."""
@@ -154,7 +154,11 @@ def _cleanup_test_run_positions(
             position_ticket = int(ticket)
             position_comment = str(position.get("comment", ""))
             is_owned_ticket = position_ticket in position_tickets
-            is_owned_comment = bool(setup_id and setup_id in position_comment)
+            from tsp_v2.order_comment import decode_order_comment, token_matches
+
+            is_owned_comment = bool(
+                submission_uuid and token_matches(decode_order_comment(position_comment), submission_uuid)
+            )
             if not (is_owned_ticket or is_owned_comment):
                 continue
             started = datetime.now(tz=timezone.utc)
@@ -196,7 +200,7 @@ def _run_connected_order_path_check(
         cycle_time_utc=now_utc,
     )
     if cleanup_scope is not None:
-        cleanup_scope["setup_id"] = intent.setup_id
+        cleanup_scope["submission_uuid"] = intent.submission_uuid
     print(
         "ORDER_PATH_PRECHECK | "
         f"login={account.get('login')} | symbol={intent.symbol} | volume={volume} | "
@@ -224,7 +228,9 @@ def _run_connected_order_path_check(
     position = _find_position(bridge, position_ticket)
     from tsp_v2.live_runtime import _position_matches_intent
 
-    requested_comment = f"TSP_V2|{intent.setup_id}|{intent.submission_uuid}"
+    from tsp_v2.order_comment import encode_order_comment
+
+    requested_comment = encode_order_comment(intent.submission_uuid)
     broker_comment = str(position.get("comment", ""))
     print(
         "ORDER_PATH_POSITION_MATCH | "
@@ -264,7 +270,7 @@ def _run_connected_order_path_check(
 def _run_order_path_with_bridge(bridge: Any, *, symbol: str) -> int:
     """Connect, exercise, and always clean up one symbol through a concrete bridge."""
     canonical_symbol = symbol.strip().upper()
-    cleanup_scope: dict[str, Any] = {"preconditions_passed": False, "setup_id": None, "position_tickets": set()}
+    cleanup_scope: dict[str, Any] = {"preconditions_passed": False, "submission_uuid": None, "position_tickets": set()}
     try:
         status = bridge.connect()
         if not status.ok:
@@ -282,7 +288,7 @@ def _run_order_path_with_bridge(bridge: Any, *, symbol: str) -> int:
             _cleanup_test_run_positions(
                 bridge,
                 symbol=canonical_symbol,
-                setup_id=cleanup_scope["setup_id"],
+                submission_uuid=cleanup_scope["submission_uuid"],
                 position_tickets=cleanup_scope["position_tickets"],
             )
         try:

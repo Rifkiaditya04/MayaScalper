@@ -13,6 +13,7 @@ from ..execution import (
     classify_broker_response,
 )
 from ..models import ExecutionIntent, ExecutionResult
+from ..order_comment import MAX_ORDER_COMMENT_LENGTH, encode_order_comment
 from .mt5_bridge import MT5Bridge, MT5BridgeError, MT5TradeResult
 
 
@@ -145,6 +146,12 @@ class MT5ExecutionAdapter:
             contract = self.bridge.query_symbol_contract(intent.symbol)
         default_filling = _default_filling_mode(mt5, contract=contract)
         order_type = buy if intent.direction is Direction.LONG else sell
+        try:
+            comment = encode_order_comment(intent.submission_uuid)
+        except ValueError as exc:
+            raise ConfigValidationError(f"Execution intent has an invalid submission UUID: {exc}") from exc
+        if len(comment) > MAX_ORDER_COMMENT_LENGTH:
+            raise ConfigValidationError("Execution intent order comment exceeds MT5's maximum length")
         request: dict[str, Any] = {
             "action": action,
             "symbol": intent.symbol,
@@ -153,7 +160,7 @@ class MT5ExecutionAdapter:
             "price": intent.decision_price,
             "sl": intent.stop_loss_price,
             "deviation": self.default_deviation,
-            "comment": f"TSP_V2|{intent.setup_id}|{intent.submission_uuid}",
+            "comment": comment,
             "type_time": type_time,
         }
         if default_filling is not None:

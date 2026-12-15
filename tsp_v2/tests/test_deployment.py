@@ -275,14 +275,11 @@ class FakeLiveBridge:
     def place_order(self, request: dict[str, object]) -> MT5TradeResult:
         self.position_ticket += 1
         comment = str(request.get("comment", ""))
-        setup_id = comment.split("|")[1] if "|" in comment else comment
-        submission_uuid = comment.split("|")[2] if comment.count("|") >= 2 else f"submission-{self.position_ticket}"
         direction = Direction.LONG if str(request.get("type", "")).upper() in {"BUY", "LONG"} else Direction.SHORT
         position = {
             "symbol": str(request.get("symbol", "")).upper(),
             "direction": direction.value,
-            "setup_id": setup_id,
-            "submission_uuid": submission_uuid,
+            "comment": comment,
             "position_ticket": self.position_ticket,
             "ticket": self.position_ticket,
             "risk_pct": 0.5,
@@ -1037,7 +1034,7 @@ class DeploymentTests(unittest.TestCase):
                         "type": "BUY",
                         "price": 1.32265,
                         "deviation": 20,
-                        "comment": "TSP_V2|setup-1|submission-1",
+                        "comment": "TSP2|a9f4807d33154e0d",
                         "type_time": "ORDER_TIME_GTC",
                         "type_filling": "ORDER_FILLING_RETURN",
                     },

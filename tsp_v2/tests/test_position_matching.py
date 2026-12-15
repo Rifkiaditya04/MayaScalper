@@ -6,15 +6,15 @@ import unittest
 from tsp_v2.enums import Direction, SignalFamily
 from tsp_v2.live_runtime import _position_matches_intent
 from tsp_v2.models import ExecutionIntent
+from tsp_v2.order_comment import encode_order_comment
 
 
 class PositionMatchingTests(unittest.TestCase):
-    def test_truncated_broker_comment_resolves_when_prefix_is_long_enough(self) -> None:
+    def test_codec_comment_resolves_when_ticket_is_not_available(self) -> None:
         intent = _intent()
-        requested_comment = f"TSP_V2|{intent.setup_id}|{intent.submission_uuid}"
-        record = _record(intent, ticket=10, comment=requested_comment[:31])
+        record = _record(intent, ticket=10, comment=encode_order_comment(intent.submission_uuid))
 
-        self.assertTrue(_position_matches_intent(record, intent, result_ticket=10))
+        self.assertTrue(_position_matches_intent(record, intent, result_ticket=None))
 
     def test_same_symbol_with_different_ticket_does_not_resolve_without_matching_comment(self) -> None:
         intent = _intent()
@@ -22,11 +22,11 @@ class PositionMatchingTests(unittest.TestCase):
 
         self.assertFalse(_position_matches_intent(record, intent, result_ticket=10))
 
-    def test_exact_comment_match_preserves_existing_matching_behavior(self) -> None:
+    def test_legacy_comment_does_not_match(self) -> None:
         intent = _intent()
         comment = f"TSP_V2|{intent.setup_id}|{intent.submission_uuid}"
 
-        self.assertTrue(_position_matches_intent(_record(intent, ticket=11, comment=comment), intent))
+        self.assertFalse(_position_matches_intent(_record(intent, ticket=11, comment=comment), intent))
 
 
 def _intent() -> ExecutionIntent:
@@ -38,7 +38,7 @@ def _intent() -> ExecutionIntent:
         decision_price=1.1001,
         sized_volume=0.01,
         stop_loss_price=1.0980,
-        submission_uuid="submission-with-a-long-identifier",
+        submission_uuid="a9f4807d-3315-4e0d-a616-1234567890ab",
         cycle_time_utc=datetime.now(tz=timezone.utc),
     )
 
