@@ -11,6 +11,7 @@ import argparse
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
+import tempfile
 import time
 from typing import Any, Mapping, MutableMapping
 from uuid import uuid4
@@ -133,6 +134,50 @@ def _find_position(bridge: Any, ticket: int) -> dict[str, Any]:
     return dict(positions[0])
 
 
+def _verify_filled_position_reconciliation(
+    bridge: Any,
+    *,
+    intent: Any,
+    registry_entries: tuple[Any, ...],
+    opened_at_utc: datetime,
+) -> None:
+    """Check that a native broker position can resume from local runtime state."""
+    from tsp_v2.models import PositionSnapshot
+    from tsp_v2.persistence import SQLiteRuntimeStore
+    from tsp_v2.recovery import BrokerReconciliationRuntime
+
+    with tempfile.TemporaryDirectory(prefix="tsp-v2-order-path-") as temp_dir:
+        store = SQLiteRuntimeStore(Path(temp_dir) / "reconciliation.sqlite3")
+        try:
+            store.initialize()
+            store.store_execution_registry(registry_entries)
+            store.store_position(
+                PositionSnapshot(
+                    symbol=intent.symbol,
+                    direction=intent.direction,
+                    setup_id=intent.setup_id,
+                    correlation_group=intent.symbol,
+                    risk_pct=float(intent.sized_volume),
+                    signal_score=1.0,
+                    open_time_utc=opened_at_utc,
+                    pyramid_count=0,
+                )
+            )
+            report = BrokerReconciliationRuntime(store).reconcile(
+                bridge,
+                at_utc=opened_at_utc,
+                allow_flatten_unresolved=False,
+                persist_account_state=False,
+            )
+        finally:
+            store.close()
+    print(
+        "ORDER_PATH_RECONCILIATION | "
+        f"matched={report.matched_count} | orphan={report.orphan_position_count} | "
+        f"missing_broker={report.missing_broker_count} | ready_to_resume={report.ready_to_resume}"
+    )
+
+
 def _cleanup_test_run_positions(
     bridge: Any,
     *,
@@ -208,7 +253,10 @@ def _run_connected_order_path_check(
         f"filling_mode={contract.get('filling_mode')} | trade_exemode={contract.get('trade_exemode')} | "
         f"initial_sl={initial_stop}"
     )
-    adapter = MT5ExecutionAdapter(bridge=bridge)
+    from tsp_v2.execution import ExecutionRegistryBook
+
+    registry = ExecutionRegistryBook()
+    adapter = MT5ExecutionAdapter(bridge=bridge, registry=registry)
     started = datetime.now(tz=timezone.utc)
     execution = adapter.execute(intent, at_utc=now_utc)
     _event(
@@ -241,6 +289,13 @@ def _run_connected_order_path_check(
     actual_initial_sl = float(position.get("sl", 0.0) or 0.0)
     if abs(actual_initial_sl - initial_stop) > max(float(contract.get("point", 0.0) or 0.0) / 2.0, 1e-10):
         raise RuntimeError(f"Broker position SL mismatch: expected {initial_stop}, got {actual_initial_sl}")
+
+    _verify_filled_position_reconciliation(
+        bridge,
+        intent=intent,
+        registry_entries=tuple(registry.entries_by_submission_uuid.values()),
+        opened_at_utc=now_utc,
+    )
 
     current_tick = dict(bridge.latest_tick(intent.symbol))
     protective_stop = _protective_stop_loss(

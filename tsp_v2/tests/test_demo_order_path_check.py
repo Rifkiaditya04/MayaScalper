@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from types import SimpleNamespace
 import unittest
+from contextlib import redirect_stdout
 
 from tools.demo_order_path_check import (
     DemoOrderPathSafetyError,
@@ -135,6 +137,20 @@ class DemoOrderPathCheckTests(unittest.TestCase):
         self.assertEqual(fake.shutdown_calls, 1)
         self.assertEqual(fake._positions, ())
         self.assertEqual(fake.order_requests[0]["price"], 2350.1)
+
+    def test_native_mt5_fill_runs_reconciliation_before_close(self) -> None:
+        bridge, fake = self._bridge()
+        output = StringIO()
+
+        with redirect_stdout(output):
+            result = _run_order_path_with_bridge(bridge, symbol="EURUSD")
+
+        self.assertEqual(result, 0)
+        reconciliation = next(line for line in output.getvalue().splitlines() if line.startswith("ORDER_PATH_RECONCILIATION"))
+        self.assertIn("orphan=0", reconciliation)
+        self.assertIn("missing_broker=0", reconciliation)
+        self.assertIn("ready_to_resume=True", reconciliation)
+        self.assertEqual(fake._positions, ())
 
     def test_middle_rejection_preserves_original_error_and_closes_filled_position(self) -> None:
         bridge, fake = self._bridge(reject_sltp=True)
